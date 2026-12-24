@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow, noimageindex">
 <meta name="theme-color" content="#14100d">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Bilderrahmen">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Mamas Bilderrahmen</title>
@@ -17,9 +18,9 @@
 html,body{height:100%;background:#14100d;color:#f6ede1;overflow:hidden;
   font-family:ui-rounded,-apple-system,system-ui,sans-serif;
   -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
-.bild{position:fixed;inset:0;opacity:0;transition:opacity 2s ease}
+.bild{position:fixed;top:0;right:0;bottom:0;left:0;opacity:0;transition:opacity 2s ease}
 .bild.an{opacity:1}
-.bild div,.bild img{position:absolute;inset:0;width:100%;height:100%}
+.bild div,.bild img{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%}
 .bild div{background-size:cover;background-position:center;filter:blur(40px) brightness(.4);transform:scale(1.15)}
 .bild img{object-fit:contain;-webkit-touch-callout:none}
 #zeit,#text{position:fixed;pointer-events:none;text-shadow:0 1px 3px #000c,0 0 16px #0009}
@@ -31,7 +32,7 @@ html,body{height:100%;background:#14100d;color:#f6ede1;overflow:hidden;
   background:linear-gradient(transparent,#0b0806cc)}
 #titel{font-size:24px;line-height:1.35;text-wrap:balance}
 #datum{font-size:17px;margin-top:6px;color:#e2d2bd}
-#leiste{position:fixed;inset:0;display:flex;align-items:center;justify-content:space-between;
+#leiste{position:fixed;top:0;right:0;bottom:0;left:0;display:flex;align-items:center;justify-content:space-between;
   padding:0 calc(env(safe-area-inset-right) + 20px) 0 calc(env(safe-area-inset-left) + 20px);
   opacity:0;visibility:hidden;transition:opacity .3s,visibility .3s}
 #leiste.an{opacity:1;visibility:visible}
@@ -44,13 +45,16 @@ button:focus-visible{outline:3px solid #f0b46c;outline-offset:3px}
 #detail{padding:12px 0;position:absolute;left:20px;right:20px;bottom:calc(env(safe-area-inset-bottom) + 190px);text-align:center;font-size:14px;
   line-height:1.35;overflow-wrap:anywhere;color:#e2d2bd;text-shadow:0 1px 3px #000}
 #push:disabled{opacity:1;color:#e2d2bd}
-#tor{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;
+#tor{position:fixed;top:0;right:0;bottom:0;left:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
   padding:24px;background:#14100d;text-align:center;font-size:20px}
 #tor[hidden]{display:none}
+#tor>*+*{margin-top:20px}
 #tor h1{font-size:30px;font-weight:500}
 #tor input{font:inherit;font-size:26px;text-align:center;width:min(340px,100%);height:64px;color:#f6ede1;background:#2a211a;
   border:1px solid #f6ede166;border-radius:16px;-webkit-user-select:text;user-select:text}
 #fehler{min-height:1.4em;color:#ffb78a}
+/* Alte Geräte (vor iOS 14.5): ohne aufwendige Unschärfe */
+@supports not (inset:0){.bild div{display:none}}
 @media(prefers-reduced-motion:reduce){.bild{transition-duration:.01s}}
 </style>
 </head>
@@ -197,7 +201,7 @@ $('weiter').onclick = () => zeigen(pos + 1);
 
 /* Bildschirm wach halten, solange die App offen ist */
 async function wach() {
-  try { await navigator.wakeLock?.request('screen'); } catch {}
+  try { if (navigator.wakeLock) await navigator.wakeLock.request('screen'); } catch {}
 }
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) { wach(); laden(); }
@@ -211,14 +215,16 @@ const knopf = $('push');
 let fehler = '';
 for (const art of ['warn', 'error']) {
   const alt = console[art].bind(console);
-  console[art] = (...a) => { fehler = a.map(x => x?.message || String(x)).join(' ').slice(0, 220); alt(...a); };
+  console[art] = (...a) => { fehler = a.map(x => (x && x.message) || String(x)).join(' ').slice(0, 220); alt(...a); };
 }
 const status = (text, klickbar = false) => { knopf.textContent = text; knopf.disabled = !klickbar; };
 const istIOS = /iPad|iPhone/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const alsApp = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
 
 if (ONESIGNAL_APP_ID.startsWith('DEINE_')) status('OneSignal App ID fehlt noch');
+else if (!(window.CSS && CSS.supports('inset', '0'))) status('Mitteilungen erst ab iOS 16.4');
 else if (istIOS && !alsApp) status('Zuerst: Teilen → Zum Home-Bildschirm');
+else if (istIOS && !('PushManager' in window)) status('Mitteilungen erst ab iOS 16.4');
 else {
   const fehlt = setTimeout(() => status('Mitteilungen gerade nicht verfügbar'), 15000);
   window.OneSignalDeferred = window.OneSignalDeferred || [];
