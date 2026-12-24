@@ -41,6 +41,8 @@ button:active{background:#46382c}
 button:focus-visible{outline:3px solid #f0b46c;outline-offset:3px}
 #push{position:absolute;left:50%;bottom:calc(env(safe-area-inset-bottom) + 130px);transform:translateX(-50%);
   width:max-content;max-width:calc(100% - 40px)}
+#detail{position:absolute;left:20px;right:20px;bottom:calc(env(safe-area-inset-bottom) + 200px);text-align:center;font-size:14px;
+  line-height:1.35;overflow-wrap:anywhere;color:#e2d2bd;text-shadow:0 1px 3px #000}
 #push:disabled{opacity:1;color:#e2d2bd}
 #tor{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;
   padding:24px;background:#14100d;text-align:center;font-size:20px}
@@ -61,6 +63,7 @@ button:focus-visible{outline:3px solid #f0b46c;outline-offset:3px}
   <button id="vor">‹ Zurück</button>
   <button id="weiter">Weiter ›</button>
   <button id="push" disabled>Mitteilungen werden geladen …</button>
+  <div id="detail"></div>
 </div>
 
 <form id="tor" hidden>
@@ -116,7 +119,8 @@ async function laden() {
     neu.sort((x, y) => y.date.localeCompare(x.date) || y.neu - x.neu);
     if (fotos.length && JSON.stringify(neu) === JSON.stringify(fotos)) return;
     fotos = neu;
-    if (fotos.length) zeigen(0);
+    // Mit dem zuletzt gesendeten Foto beginnen, auch wenn es ein älteres Datum hat
+    if (fotos.length) zeigen(fotos.reduce((b, f, i) => f.neu > fotos[b].neu ? i : b, 0));
     else leer();
   } catch (e) {
     console.error('Liste:', e);
@@ -203,6 +207,12 @@ wach(); laden(); setInterval(laden, 5 * 60 * 1000);
 
 /* Mitteilungen */
 const knopf = $('push');
+// Letzte Fehlermeldung merken, damit sie bei Problemen unter dem Knopf steht
+let fehler = '';
+for (const art of ['warn', 'error']) {
+  const alt = console[art].bind(console);
+  console[art] = (...a) => { fehler = a.map(x => x?.message || String(x)).join(' ').slice(0, 220); alt(...a); };
+}
 const status = (text, klickbar = false) => { knopf.textContent = text; knopf.disabled = !klickbar; };
 const istIOS = /iPad|iPhone/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const alsApp = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
@@ -222,19 +232,40 @@ else {
         serviceWorkerParam: {scope: ordner}
       });
       clearTimeout(fehlt);
+      let laeuft = false;
+      const abo = OneSignal.User.PushSubscription;
       const zeigeStatus = () => {
+        if (laeuft) return;
+        $('detail').textContent = '';
         if (!OneSignal.Notifications.isPushSupported()) status('Mitteilungen hier nicht möglich');
         else if (OneSignal.Notifications.permissionNative === 'denied') status('In den iPad-Einstellungen erlauben');
-        else if (OneSignal.Notifications.permission && OneSignal.User.PushSubscription.optedIn) status('Mitteilungen aktiv ✓');
-        else status('Mitteilungen aktivieren', true);
+        else if (!OneSignal.Notifications.permission) status('Mitteilungen aktivieren', true);
+        // Erst mit Geräte-ID und Token ist das Gerät wirklich angemeldet; optedIn allein sagt nur, dass es erlaubt ist
+        else if (abo.optedIn && abo.id && abo.token) {
+          status('Mitteilungen aktiv ✓');
+          $('detail').textContent = 'Gerät ' + abo.id.slice(0, 8);
+        } else {
+          status('Anmeldung abschließen', true);
+          $('detail').textContent = `Erlaubt, aber noch nicht angemeldet (ID ${abo.id ? 'ja' : 'nein'}, Token ${abo.token ? 'ja' : 'nein'}). ${fehler}`;
+        }
       };
       knopf.onclick = async () => {
+        if (laeuft) return;
+        laeuft = true; fehler = '';
+        status('Wird angemeldet …');
+        const grenze = new Promise((_, nein) => setTimeout(() => nein(new Error('Zeitüberschreitung bei der Anmeldung')), 30000));
         try {
-          await OneSignal.Notifications.requestPermission();
-          if (OneSignal.Notifications.permission) await OneSignal.User.PushSubscription.optIn();
+          await Promise.race([grenze, (async () => {
+            await OneSignal.Notifications.requestPermission();
+            if (OneSignal.Notifications.permission) await abo.optIn();
+            for (let i = 0; i < 20 && OneSignal.Notifications.permission && !(abo.id && abo.token); i++)
+              await new Promise(r => setTimeout(r, 500));
+          })()]);
         } catch (e) { console.error('OneSignal:', e); }
-        zeigeStatus();
+        laeuft = false;
+        zeigeStatus(); leisteZeigen();
       };
+      setInterval(zeigeStatus, 1000);
       OneSignal.Notifications.addEventListener('permissionChange', zeigeStatus);
       OneSignal.User.PushSubscription.addEventListener('change', zeigeStatus);
       zeigeStatus();
