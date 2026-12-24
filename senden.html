@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' blob:; connect-src https://api.github.com">
+<title>Fotos an Mama senden</title>
+<link rel="apple-touch-icon" href="icon-180.png">
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:560px;padding:24px 18px 60px;background:#faf5ee;color:#2e231b;font:17px/1.45 ui-rounded,-apple-system,system-ui,sans-serif}
+h1{font-size:27px;margin:0 0 20px}h2{font-size:20px;margin:32px 0 10px}
+label{display:block;margin:14px 0 5px;font-weight:600}
+input{font:inherit;width:100%;min-height:48px;padding:10px 12px;border:1px solid #a8937f;border-radius:10px;background:#fff;color:inherit}
+button{font:inherit;font-weight:600;min-height:48px;padding:0 20px;border-radius:10px;border:1px solid #8a5a2b;background:none;color:#7a4c20}
+button.haupt{width:100%;margin-top:18px;background:#7a4c20;color:#fff}
+button:disabled{opacity:.5}
+:focus-visible{outline:3px solid #d08a3e;outline-offset:2px}
+.foto{display:grid;grid-template-columns:88px 1fr;gap:12px;margin:14px 0}
+.foto img{width:88px;height:108px;object-fit:cover;border-radius:10px}
+.foto input+input{margin-top:8px}
+.zeile{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #dfd2c3}
+.zeile small{display:block;color:#6d5a4a}.zeile span{min-width:0;overflow-wrap:anywhere}
+#info{position:sticky;top:0;padding:12px 14px;margin:0 0 16px;border-radius:10px;background:#efe2d1;white-space:pre-line}
+#info.schlecht{background:#f8d5c8}#info:empty{display:none}
+details{margin-top:32px}summary{font-weight:600;min-height:44px;cursor:pointer}p{margin:8px 0}
+</style>
+</head>
+<body>
+<h1>Fotos an Mama senden</h1>
+<div id="info" role="status"></div>
+<main id="app" hidden>
+  <label for="wahl">Fotos auswählen</label>
+  <input id="wahl" type="file" accept="image/*" multiple>
+  <div id="neu"></div>
+  <button class="haupt" id="los" disabled>Verschlüsseln und senden</button>
+  <h2>Im Bilderrahmen</h2>
+  <div id="liste">Wird geladen …</div>
+</main>
+<details id="setup">
+  <summary>Einstellungen</summary>
+  <form id="form">
+    <label for="owner">GitHub-Name</label><input id="owner" autocapitalize="none" autocorrect="off" required>
+    <label for="repo">Repository</label><input id="repo" autocapitalize="none" autocorrect="off" required>
+    <label for="token">GitHub-Token</label><input id="token" type="password" autocomplete="off" required>
+    <label for="code">Familiencode</label><input id="code" autocapitalize="none" autocorrect="off" autocomplete="off" required>
+    <p><button type="button" id="wuerfeln">Neuen Code erzeugen</button></p>
+    <p>Nur beim allerersten Mal erzeugen und sicher notieren. Ohne den Code sind die Fotos hier nicht mehr lesbar.</p>
+    <button class="haupt">Speichern und verbinden</button>
+  </form>
+</details>
+<script src="krypto.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const info = (t, schlecht) => { $('info').textContent = t; $('info').className = schlecht ? 'schlecht' : ''; };
+let cfg = {}, neu = [], stand, beschaeftigt = false;
+try { cfg = JSON.parse(localStorage.getItem('bilderrahmen-senden')) || {}; } catch {}
+cfg.owner ||= location.hostname.endsWith('.github.io') ? location.hostname.split('.')[0] : '';
+cfg.repo ||= location.pathname.split('/').slice(1, -1)[0] || (cfg.owner ? location.hostname : '');
+for (const k of ['owner', 'repo', 'token', 'code']) $(k).value = cfg[k] || '';
+
+async function api(pfad, methode = 'GET', daten) {
+  const r = await fetch(`https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}${pfad}`, {
+    method: methode, cache: 'no-store', body: daten && JSON.stringify(daten),
+    headers: {Authorization: 'Bearer ' + cfg.token, Accept: 'application/vnd.github+json'}
+  });
+  if (!r.ok) {
+    const e = new Error({401: 'Das GitHub-Token ist falsch oder abgelaufen.', 403: 'Dem Token fehlt die Berechtigung „Contents: Read and write“.',
+      404: 'Repository nicht gefunden, oder das Token darf nicht darauf zugreifen.', 409: 'Das Repository ist noch leer. Lade zuerst die App-Dateien hoch.',
+      422: 'In der Zwischenzeit hat sich etwas geändert. Bitte noch einmal versuchen.'}[r.status] || 'GitHub meldet Fehler ' + r.status + '.');
+    e.status = r.status; throw e;
+  }
+  return r.json();
+}
+const vonB64 = t => Uint8Array.from(atob(t.replace(/\s/g, '')), c => c.charCodeAt(0));
+const zuB64 = b => { let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); return btoa(s); };
+
+/* Aktuellen Stand holen und entschlüsseln */
+async function holen() {
+  const branch = (await api('')).default_branch;
+  const commit = (await api('/git/ref/heads/' + branch)).object.sha;
+  const baum = (await api('/git/commits/' + commit)).tree.sha;
+  let datei;
+  try { datei = await api('/contents/daten/liste.bin?ref=' + commit); } catch (e) { if (e.status !== 404) throw e; }
+  let salt, key, liste = [];
+  if (datei) {
+    const b = vonB64(datei.content || (await api('/git/blobs/' + datei.sha)).content);
+    salt = b.slice(0, 16); key = await Krypto.schluessel(cfg.code, salt);
+    try { liste = await Krypto.listeAuf(key, b); }
+    catch { throw new Error('Der Familiencode passt nicht zu den vorhandenen Fotos.'); }
+  } else {
+    salt = crypto.getRandomValues(new Uint8Array(16)); key = await Krypto.schluessel(cfg.code, salt);
+  }
+  return {branch, commit, baum, salt, key, liste};
+}
+/* Alles in einem einzigen Commit speichern */
+async function speichern(s, liste, dateien, geloescht = []) {
+  const tree = geloescht.map(d => ({path: 'daten/' + d, mode: '100644', type: 'blob', sha: null}));
+  const alle = [...dateien, ['liste.bin', await Krypto.listeZu(s.key, s.salt, liste)]];
+  for (const [i, [name, b]] of alle.entries()) {
+    info(`Lade hoch … ${i + 1} von ${alle.length}`);
+    const {sha} = await api('/git/blobs', 'POST', {content: zuB64(b), encoding: 'base64'});
+    tree.push({path: 'daten/' + name, mode: '100644', type: 'blob', sha});
+  }
+  const t = await api('/git/trees', 'POST', {base_tree: s.baum, tree});
+  const c = await api('/git/commits', 'POST', {message: 'Bilderrahmen aktualisiert', tree: t.sha, parents: [s.commit]});
+  await api('/git/refs/heads/' + s.branch, 'PATCH', {sha: c.sha});
+  stand = {...s, liste, commit: c.sha, baum: t.sha};
+}
+/* Verkleinern; dabei fallen auch GPS-Daten weg */
+async function klein(url) {
+  const img = new Image(); img.src = url; await img.decode();
+  const f = Math.min(1, 2200 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
+  c.width = Math.round(img.naturalWidth * f); c.height = Math.round(img.naturalHeight * f);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  const b = await new Promise(r => c.toBlob(r, 'image/jpeg', .85));
+  if (!b) throw new Error('Ein Foto konnte nicht verarbeitet werden.');
+  return new Uint8Array(await b.arrayBuffer());
+}
+async function arbeiten(fn) {
+  if (beschaeftigt) return;
+  beschaeftigt = true; $('los').disabled = true;
+  try { await fn(); } catch (e) { console.error(e); info(e instanceof TypeError ? 'Keine Verbindung zu GitHub.' : e.message, true); }
+  beschaeftigt = false; $('los').disabled = !neu.length;
+}
+const el = (tag, eig = {}) => Object.assign(document.createElement(tag), eig);
+function listeZeigen() {
+  $('liste').replaceChildren(...stand.liste.slice().sort((a, b) => b.date.localeCompare(a.date) || b.neu - a.neu).map(f => {
+    const z = el('div', {className: 'zeile'}), s = el('span', {textContent: f.caption || 'Ohne Text'});
+    s.append(el('small', {textContent: new Date(f.date + 'T12:00').toLocaleDateString('de-AT')}));
+    const k = el('button', {textContent: 'Entfernen'});
+    k.onclick = () => {
+      if (k.textContent === 'Entfernen') { k.textContent = 'Wirklich?'; setTimeout(() => k.textContent = 'Entfernen', 4000); return; }
+      arbeiten(async () => {
+        const s = await holen();
+        await speichern(s, s.liste.filter(x => x.datei !== f.datei), [], s.liste.some(x => x.datei === f.datei) ? [f.datei] : []);
+        listeZeigen(); info('Foto entfernt.');
+      });
+    };
+    z.append(s, k); return z;
+  }));
+  if (!stand.liste.length) $('liste').textContent = 'Noch keine Fotos.';
+}
+function verbinden() {
+  return arbeiten(async () => {
+    info('Verbinde …'); stand = await holen();
+    try { localStorage.setItem('bilderrahmen-senden', JSON.stringify(cfg)); } catch {}
+    $('app').hidden = false; $('setup').open = false; info(''); listeZeigen();
+  });
+}
+$('wuerfeln').onclick = () => {
+  if (stand?.liste.length) return info('Es gibt schon Fotos mit dem bisherigen Code. Ein neuer Code würde nicht dazu passen.', true);
+  $('code').value = Krypto.neuerCode();
+};
+$('form').onsubmit = e => {
+  e.preventDefault();
+  if (Krypto.norm($('code').value).length < 12) return info('Der Familiencode braucht mindestens 12 Zeichen. Am besten „Neuen Code erzeugen“ verwenden.', true);
+  for (const k of ['owner', 'repo', 'token', 'code']) cfg[k] = $(k).value.trim();
+  verbinden();
+};
+$('wahl').onchange = e => {
+  neu.forEach(n => URL.revokeObjectURL(n.url));
+  neu = [...e.target.files].map(f => {
+    const d = new Date(f.lastModified || Date.now()), url = URL.createObjectURL(f);
+    const zeile = el('div', {className: 'foto'}), r = el('div');
+    const text = el('input', {placeholder: 'Bildunterschrift', maxLength: 160, ariaLabel: 'Bildunterschrift'});
+    const datum = el('input', {type: 'date', required: true, ariaLabel: 'Datum',
+      value: [d.getFullYear(), String(d.getMonth() + 1).padStart(2, 0), String(d.getDate()).padStart(2, 0)].join('-')});
+    r.append(text, datum); zeile.append(el('img', {src: url, alt: ''}), r);
+    return {url, text, datum, zeile};
+  });
+  $('neu').replaceChildren(...neu.map(n => n.zeile));
+  $('los').disabled = !neu.length;
+};
+$('los').onclick = () => arbeiten(async () => {
+  if (neu.some(n => !n.datum.value)) throw new Error('Bitte bei jedem Foto ein Datum angeben.');
+  info('Verschlüssle …');
+  const s = await holen(), dateien = [], eintraege = [];
+  for (const [i, n] of neu.entries()) {
+    const datei = crypto.randomUUID() + '.bin';
+    dateien.push([datei, await Krypto.zu(s.key, await klein(n.url))]);
+    eintraege.push({datei, caption: n.text.value.trim(), date: n.datum.value, neu: Date.now() + i});
+  }
+  await speichern(s, [...s.liste, ...eintraege], dateien);
+  neu.forEach(n => URL.revokeObjectURL(n.url)); neu = [];
+  $('neu').replaceChildren(); $('wahl').value = '';
+  listeZeigen(); info('Gesendet ✓\nIn ein paar Minuten im Bilderrahmen.');
+});
+if (cfg.token && cfg.code) verbinden().then(() => { if (!stand) $('setup').open = true; });
+else $('setup').open = true;
+</script>
+</body>
+</html>

@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow, noimageindex">
+<meta name="theme-color" content="#14100d">
+<meta name="apple-mobile-web-app-title" content="Bilderrahmen">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Mamas Bilderrahmen</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#14100d;color:#f6ede1;overflow:hidden;
+  font-family:ui-rounded,-apple-system,system-ui,sans-serif;
+  -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.bild{position:fixed;inset:0;opacity:0;transition:opacity 2s ease}
+.bild.an{opacity:1}
+.bild div,.bild img{position:absolute;inset:0;width:100%;height:100%}
+.bild div{background-size:cover;background-position:center;filter:blur(40px) brightness(.4);transform:scale(1.15)}
+.bild img{object-fit:contain;-webkit-touch-callout:none}
+#zeit,#text{position:fixed;pointer-events:none;text-shadow:0 1px 3px #000c,0 0 16px #0009}
+#zeit{top:calc(env(safe-area-inset-top) + 20px);right:calc(env(safe-area-inset-right) + 24px);text-align:right}
+#uhr{font-size:36px;font-weight:300;line-height:1.1;font-variant-numeric:tabular-nums}
+#tag{font-size:17px;margin-top:4px}
+#text{left:0;right:0;bottom:0;text-align:center;
+  padding:80px 28px calc(env(safe-area-inset-bottom) + 26px);
+  background:linear-gradient(transparent,#0b0806cc)}
+#titel{font-size:24px;line-height:1.35;text-wrap:balance}
+#datum{font-size:17px;margin-top:6px;color:#e2d2bd}
+#leiste{position:fixed;inset:0;display:flex;align-items:center;justify-content:space-between;
+  padding:0 calc(env(safe-area-inset-right) + 20px) 0 calc(env(safe-area-inset-left) + 20px);
+  opacity:0;visibility:hidden;transition:opacity .3s,visibility .3s}
+#leiste.an{opacity:1;visibility:visible}
+button{font:inherit;font-size:19px;color:#f6ede1;background:#241c16e6;border:1px solid #f6ede140;
+  border-radius:32px;min-height:60px;padding:0 24px}
+button:active{background:#46382c}
+button:focus-visible{outline:3px solid #f0b46c;outline-offset:3px}
+#push{position:absolute;left:50%;bottom:calc(env(safe-area-inset-bottom) + 130px);transform:translateX(-50%);
+  width:max-content;max-width:calc(100% - 40px)}
+#push:disabled{opacity:1;color:#e2d2bd}
+#tor{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;
+  padding:24px;background:#14100d;text-align:center;font-size:20px}
+#tor[hidden]{display:none}
+#tor h1{font-size:30px;font-weight:500}
+#tor input{font:inherit;font-size:26px;text-align:center;width:min(340px,100%);height:64px;color:#f6ede1;background:#2a211a;
+  border:1px solid #f6ede166;border-radius:16px;-webkit-user-select:text;user-select:text}
+#fehler{min-height:1.4em;color:#ffb78a}
+@media(prefers-reduced-motion:reduce){.bild{transition-duration:.01s}}
+</style>
+</head>
+<body>
+<div class="bild" id="a"><div></div><img alt=""></div>
+<div class="bild" id="b"><div></div><img alt=""></div>
+<div id="zeit"><div id="uhr"></div><div id="tag"></div></div>
+<div id="text"><div id="titel">Einen Moment …</div><div id="datum"></div></div>
+<div id="leiste">
+  <button id="vor">‹ Zurück</button>
+  <button id="weiter">Weiter ›</button>
+  <button id="push" disabled>Mitteilungen werden geladen …</button>
+</div>
+
+<form id="tor" hidden>
+  <h1>Willkommen beim Bilderrahmen</h1>
+  <label for="code">Bitte einmal den Familiencode eingeben</label>
+  <input id="code" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="xxxx-xxxx-xxxx">
+  <button>Öffnen</button>
+  <div id="fehler" role="alert"></div>
+</form>
+
+<script src="krypto.js"></script>
+<script>
+// ===== HIER ANPASSEN =====
+const ONESIGNAL_APP_ID = 'DEINE_ONESIGNAL_APP_ID';
+const SEKUNDEN_PRO_BILD = 20;
+// =========================
+
+const $ = id => document.getElementById(id);
+let fotos = [], pos = 0, sichtbar = $('a'), timer, lauf = 0;
+
+/* Uhr */
+function uhr() {
+  const d = new Date();
+  $('uhr').textContent = d.toLocaleTimeString('de-AT', {hour:'2-digit', minute:'2-digit'});
+  $('tag').textContent = d.toLocaleDateString('de-AT', {weekday:'long', day:'numeric', month:'long'});
+}
+uhr(); setInterval(uhr, 1000);
+
+/* Verschlüsselte Fotos: neuestes zuerst */
+let schluessel, salzText, code = '';
+try { code = localStorage.getItem('familiencode') || ''; } catch {}
+const holen = async p => {
+  const r = await fetch(p, p.includes('?') ? {cache:'no-store'} : {});
+  if (!r.ok) throw Object.assign(new Error(p + ' HTTP ' + r.status), {status: r.status});
+  return new Uint8Array(await r.arrayBuffer());
+};
+function torZeigen(meldung = '') { $('tor').hidden = false; $('fehler').textContent = meldung; }
+
+let laedt = false;
+async function laden() {
+  if (laedt) return;
+  laedt = true;
+  try {
+    const b = await holen('daten/liste.bin?t=' + Date.now());
+    if (!code) return torZeigen();
+    const salz = b.slice(0, 16).join();
+    if (!schluessel || salz !== salzText) { schluessel = await Krypto.schluessel(code, b.slice(0, 16)); salzText = salz; }
+    let neu;
+    try { neu = await Krypto.listeAuf(schluessel, b); }
+    catch { schluessel = null; return torZeigen('Der Code passt nicht. Bitte noch einmal versuchen.'); }
+    try { localStorage.setItem('familiencode', code); } catch {}
+    $('tor').hidden = true;
+    neu.sort((x, y) => y.date.localeCompare(x.date) || y.neu - x.neu);
+    if (fotos.length && JSON.stringify(neu) === JSON.stringify(fotos)) return;
+    fotos = neu;
+    if (fotos.length) zeigen(0);
+    else leer();
+  } catch (e) {
+    console.error('Liste:', e);
+    if (e.status === 404) leer();
+    else if (!$('tor').hidden) $('fehler').textContent = 'Keine Verbindung. Ist das WLAN an?';
+    else if (!fotos.length) $('titel').textContent = 'Fotos konnten nicht geladen werden. Ist das WLAN an?';
+  } finally { laedt = false; }
+}
+function leer() {
+  fotos = []; lauf++; clearTimeout(timer);
+  sichtbar.classList.remove('an');
+  $('titel').textContent = 'Noch keine Fotos da.'; $('datum').textContent = '';
+}
+$('tor').onsubmit = e => {
+  e.preventDefault();
+  code = Krypto.norm($('code').value); schluessel = null;
+  if (!code) return;
+  $('fehler').textContent = 'Wird geöffnet …';
+  laden();
+};
+
+async function zeigen(i, richtung = 1, versuche = 0) {
+  clearTimeout(timer);
+  const meins = ++lauf, n = fotos.length;
+  if (!n) return;
+  pos = (i + n) % n;
+  const f = fotos[pos];
+  let url;
+  const probe = new Image();
+  try {
+    const klar = await Krypto.auf(schluessel, await holen('daten/' + f.datei));
+    url = URL.createObjectURL(new Blob([klar], {type: 'image/jpeg'}));
+    probe.src = url;
+    await probe.decode();
+  } catch {
+    if (url) URL.revokeObjectURL(url);
+    if (meins !== lauf) return;
+    console.error('Foto nicht ladbar:', f.datei);
+    if (versuche + 1 < n) return zeigen(pos + richtung, richtung, versuche + 1);
+    timer = setTimeout(() => zeigen(pos + 1), SEKUNDEN_PRO_BILD * 1000);
+    return;
+  }
+  if (meins !== lauf) return URL.revokeObjectURL(url);
+  const naechstes = sichtbar === $('a') ? $('b') : $('a');
+  if (naechstes.dataset.url) URL.revokeObjectURL(naechstes.dataset.url);
+  naechstes.dataset.url = url;
+  naechstes.querySelector('img').src = url;
+  naechstes.querySelector('img').alt = f.caption || 'Foto';
+  naechstes.querySelector('div').style.backgroundImage = `url("${url}")`;
+  naechstes.classList.add('an');
+  sichtbar.classList.remove('an');
+  sichtbar = naechstes;
+  $('titel').textContent = f.caption || '';
+  const d = f.date ? new Date(f.date + 'T12:00') : null;
+  $('datum').textContent = d && !isNaN(d) ? d.toLocaleDateString('de-AT', {day:'numeric', month:'long', year:'numeric'}) : '';
+  timer = setTimeout(() => zeigen(pos + 1), SEKUNDEN_PRO_BILD * 1000);
+}
+
+/* Bedienung */
+let weg;
+function leisteZeigen() {
+  $('leiste').classList.add('an');
+  clearTimeout(weg);
+  weg = setTimeout(() => $('leiste').classList.remove('an'), 6000);
+}
+document.addEventListener('click', e => {
+  if (!$('tor').hidden) return;
+  if (!e.target.closest('button') && $('leiste').classList.contains('an')) {
+    clearTimeout(weg); $('leiste').classList.remove('an');
+  } else leisteZeigen();
+});
+$('vor').onclick = () => zeigen(pos - 1, -1);
+$('weiter').onclick = () => zeigen(pos + 1);
+
+/* Bildschirm wach halten, solange die App offen ist */
+async function wach() {
+  try { await navigator.wakeLock?.request('screen'); } catch {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { wach(); laden(); }
+});
+document.addEventListener('click', wach, {once:true});
+wach(); laden(); setInterval(laden, 5 * 60 * 1000);
+
+/* Mitteilungen */
+const knopf = $('push');
+const status = (text, klickbar = false) => { knopf.textContent = text; knopf.disabled = !klickbar; };
+const istIOS = /iPad|iPhone/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const alsApp = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+
+if (ONESIGNAL_APP_ID.startsWith('DEINE_')) status('OneSignal App ID fehlt noch');
+else if (istIOS && !alsApp) status('Zuerst: Teilen → Zum Home-Bildschirm');
+else {
+  const fehlt = setTimeout(() => status('Mitteilungen gerade nicht verfügbar'), 15000);
+  window.OneSignalDeferred = window.OneSignalDeferred || [];
+  OneSignalDeferred.push(async OneSignal => {
+    try {
+      // Pfad automatisch, damit es auch in einem GitHub-Unterordner läuft
+      const ordner = new URL('./', location.href).pathname;
+      await OneSignal.init({
+        appId: ONESIGNAL_APP_ID,
+        serviceWorkerPath: ordner.slice(1) + 'OneSignalSDKWorker.js',
+        serviceWorkerParam: {scope: ordner}
+      });
+      clearTimeout(fehlt);
+      const zeigeStatus = () => {
+        if (!OneSignal.Notifications.isPushSupported()) status('Mitteilungen hier nicht möglich');
+        else if (OneSignal.Notifications.permissionNative === 'denied') status('In den iPad-Einstellungen erlauben');
+        else if (OneSignal.Notifications.permission && OneSignal.User.PushSubscription.optedIn) status('Mitteilungen aktiv ✓');
+        else status('Mitteilungen aktivieren', true);
+      };
+      knopf.onclick = async () => {
+        try {
+          await OneSignal.Notifications.requestPermission();
+          if (OneSignal.Notifications.permission) await OneSignal.User.PushSubscription.optIn();
+        } catch (e) { console.error('OneSignal:', e); }
+        zeigeStatus();
+      };
+      OneSignal.Notifications.addEventListener('permissionChange', zeigeStatus);
+      OneSignal.User.PushSubscription.addEventListener('change', zeigeStatus);
+      zeigeStatus();
+    } catch (e) {
+      clearTimeout(fehlt);
+      console.error('OneSignal:', e);
+      status('Mitteilungen gerade nicht verfügbar');
+    }
+  });
+}
+</script>
+</body>
+</html>
