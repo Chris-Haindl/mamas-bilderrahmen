@@ -41,7 +41,7 @@ button:active{background:#46382c}
 button:focus-visible{outline:3px solid #f0b46c;outline-offset:3px}
 #push{position:absolute;left:50%;bottom:calc(env(safe-area-inset-bottom) + 130px);transform:translateX(-50%);
   width:max-content;max-width:calc(100% - 40px)}
-#detail{position:absolute;left:20px;right:20px;bottom:calc(env(safe-area-inset-bottom) + 200px);text-align:center;font-size:14px;
+#detail{padding:12px 0;position:absolute;left:20px;right:20px;bottom:calc(env(safe-area-inset-bottom) + 190px);text-align:center;font-size:14px;
   line-height:1.35;overflow-wrap:anywhere;color:#e2d2bd;text-shadow:0 1px 3px #000}
 #push:disabled{opacity:1;color:#e2d2bd}
 #tor{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;
@@ -181,10 +181,10 @@ async function zeigen(i, richtung = 1, versuche = 0) {
 
 /* Bedienung */
 let weg;
-function leisteZeigen() {
+function leisteZeigen(ms = 6000) {
   $('leiste').classList.add('an');
   clearTimeout(weg);
-  weg = setTimeout(() => $('leiste').classList.remove('an'), 6000);
+  weg = setTimeout(() => $('leiste').classList.remove('an'), ms);
 }
 document.addEventListener('click', e => {
   if (!$('tor').hidden) return;
@@ -232,7 +232,11 @@ else {
         serviceWorkerParam: {scope: ordner}
       });
       clearTimeout(fehlt);
-      let laeuft = false;
+      let laeuft = false, zeigeCode = false;
+      $('detail').onclick = e => {
+        e.stopPropagation(); zeigeCode = true; zeigeStatus(); leisteZeigen(20000);
+        setTimeout(() => { zeigeCode = false; }, 20000);
+      };
       const abo = OneSignal.User.PushSubscription;
       const zeigeStatus = () => {
         if (laeuft) return;
@@ -243,7 +247,7 @@ else {
         // Erst mit Geräte-ID und Token ist das Gerät wirklich angemeldet; optedIn allein sagt nur, dass es erlaubt ist
         else if (abo.optedIn && abo.id && abo.token) {
           status('Mitteilungen aktiv ✓');
-          $('detail').textContent = 'Gerät ' + abo.id.slice(0, 8);
+          $('detail').textContent = zeigeCode && code ? 'Familiencode: ' + Krypto.norm(code).match(/.{1,4}/g).join('-') : 'Gerät ' + abo.id.slice(0, 8) + ' · Code anzeigen';
         } else {
           status('Anmeldung abschließen', true);
           $('detail').textContent = `Erlaubt, aber noch nicht angemeldet (ID ${abo.id ? 'ja' : 'nein'}, Token ${abo.token ? 'ja' : 'nein'}). ${fehler}`;

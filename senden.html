@@ -26,6 +26,7 @@ button:disabled{opacity:.5}
 #info.schlecht{background:#f8d5c8}#info:empty{display:none}
 .code{padding:12px 14px;border-radius:10px;background:#efe2d1}.code b{font-size:20px;user-select:all;-webkit-user-select:all}
 #merkwarnung{padding:12px 14px;border-radius:10px;background:#f8d5c8}
+.geheim{-webkit-text-security:disc}
 details{margin-top:32px}summary{font-weight:600;min-height:44px;cursor:pointer}p{margin:8px 0}
 </style>
 </head>
@@ -47,8 +48,8 @@ details{margin-top:32px}summary{font-weight:600;min-height:44px;cursor:pointer}p
   <form id="form">
     <label for="owner">GitHub-Name</label><input id="owner" autocapitalize="none" autocorrect="off" required>
     <label for="repo">Repository</label><input id="repo" autocapitalize="none" autocorrect="off" required>
-    <label for="token">GitHub-Token</label><input id="token" type="password" autocomplete="off" required>
-    <label for="code">Familiencode</label><input id="code" autocapitalize="none" autocorrect="off" autocomplete="off" required>
+    <label for="token">GitHub-Token</label><input id="token" class="geheim" name="gh-zugang" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" required>
+    <label for="code">Familiencode</label><input id="code" name="familie" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" required>
     <p><button type="button" id="wuerfeln">Neuen Code erzeugen</button></p>
     <p>Nur beim allerersten Mal nötig. Gibt es schon Fotos, gib hier den bisherigen Code ein, auch auf einem neuen Gerät.</p>
     <button class="haupt">Speichern und verbinden</button>
@@ -80,6 +81,18 @@ async function api(pfad, methode = 'GET', daten) {
 const vonB64 = t => Uint8Array.from(atob(t.replace(/\s/g, '')), c => c.charCodeAt(0));
 const zuB64 = b => { let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); return btoa(s); };
 
+const huebsch = c => Krypto.norm(c).match(/.{1,4}/g)?.join('-') || '';
+function bekannteCodes() {
+  let alt = [], app = '';
+  try { alt = JSON.parse(localStorage.getItem('bilderrahmen-codes')) || []; app = localStorage.getItem('familiencode') || ''; } catch {}
+  return [...new Set([cfg.code, app, ...alt].map(Krypto.norm).filter(Boolean))].slice(0, 8);
+}
+function codeMerken(c) {
+  try {
+    const alt = JSON.parse(localStorage.getItem('bilderrahmen-codes')) || [];
+    localStorage.setItem('bilderrahmen-codes', JSON.stringify([...new Set([Krypto.norm(c), ...alt])].slice(0, 6)));
+  } catch {}
+}
 /* Aktuellen Stand holen und entschlüsseln */
 async function holen() {
   const branch = (await api('')).default_branch;
@@ -90,9 +103,21 @@ async function holen() {
   let salt, key, liste = [];
   if (datei) {
     const b = vonB64(datei.content || (await api('/git/blobs/' + datei.sha)).content);
-    salt = b.slice(0, 16); key = await Krypto.schluessel(cfg.code, salt);
-    try { liste = await Krypto.listeAuf(key, b); }
-    catch { throw new Error('Der Familiencode passt nicht zu den vorhandenen Fotos. Bitte den Code eingeben, mit dem das erste Foto gesendet wurde.'); }
+    salt = b.slice(0, 16);
+    // Erst den aktuellen Code, dann alle anderen, die dieser Browser schon kennt
+    const kandidaten = bekannteCodes();
+    let gefunden = false;
+    for (const c of kandidaten) {
+      key = await Krypto.schluessel(c, salt);
+      let klar;
+      try { klar = await Krypto.auf(key, b.slice(16)); }
+      catch (e) { if (e.name !== 'OperationError') throw new Error('Entschlüsseln nicht möglich: ' + e.name + ' ' + e.message); continue; }
+      liste = JSON.parse(new TextDecoder().decode(klar));
+      if (Krypto.norm(c) !== Krypto.norm(cfg.code)) { cfg.code = huebsch(c); $('code').value = cfg.code; }
+      gefunden = true; break;
+    }
+    if (!gefunden) throw new Error('Dieser Familiencode gehört nicht zu den aktuellen Fotos. Es gilt der Code, mit dem du die App am iPhone geöffnet hast.\n' +
+      `(Technik: ${b.length} Bytes, Kennung ${[...salt.slice(0, 3)].map(x => x.toString(16).padStart(2, 0)).join('')}, Code ${Krypto.norm(cfg.code).length} Zeichen, ${kandidaten.length} geprüft)`);
   } else {
     salt = crypto.getRandomValues(new Uint8Array(16)); key = await Krypto.schluessel(cfg.code, salt);
   }
@@ -151,6 +176,7 @@ function verbinden() {
     info('Verbinde …'); stand = await holen();
     let gemerkt = false;
     try {
+      codeMerken(cfg.code);
       const t = JSON.stringify(cfg);
       localStorage.setItem('bilderrahmen-senden', t);
       gemerkt = localStorage.getItem('bilderrahmen-senden') === t;
@@ -170,10 +196,12 @@ $('wuerfeln').onclick = () => arbeiten(async () => {
   try { await api('/contents/daten/liste.bin'); } catch (e) { if (e.status !== 404) throw e; vorhanden = false; }
   if (vorhanden) throw new Error('Es gibt schon Fotos mit einem Code. Bitte diesen bisherigen Code eingeben, ein neuer würde nicht passen.');
   $('code').value = Krypto.neuerCode();
+  codeMerken($('code').value);
   info('Neuer Code erzeugt. Bitte jetzt notieren und dann „Speichern und verbinden“.');
 });
 $('form').onsubmit = e => {
   e.preventDefault();
+  if (beschaeftigt) return;
   if (Krypto.norm($('code').value).length < 12) return info('Der Familiencode braucht mindestens 12 Zeichen. Am besten „Neuen Code erzeugen“ verwenden.', true);
   for (const k of ['owner', 'repo', 'token', 'code']) cfg[k] = $(k).value.trim();
   verbinden();
