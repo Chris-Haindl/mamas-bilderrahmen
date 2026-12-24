@@ -24,6 +24,8 @@ button:disabled{opacity:.5}
 .zeile small{display:block;color:#6d5a4a}.zeile span{min-width:0;overflow-wrap:anywhere}
 #info{position:sticky;top:0;padding:12px 14px;margin:0 0 16px;border-radius:10px;background:#efe2d1;white-space:pre-line}
 #info.schlecht{background:#f8d5c8}#info:empty{display:none}
+.code{padding:12px 14px;border-radius:10px;background:#efe2d1}.code b{font-size:20px;user-select:all;-webkit-user-select:all}
+#merkwarnung{padding:12px 14px;border-radius:10px;background:#f8d5c8}
 details{margin-top:32px}summary{font-weight:600;min-height:44px;cursor:pointer}p{margin:8px 0}
 </style>
 </head>
@@ -31,6 +33,8 @@ details{margin-top:32px}summary{font-weight:600;min-height:44px;cursor:pointer}p
 <h1>Fotos an Mama senden</h1>
 <div id="info" role="status"></div>
 <main id="app" hidden>
+  <p class="code">Euer Familiencode: <b id="zeigcode"></b><br><small>Bitte notieren. Er gilt für alle Geräte und bleibt immer gleich.</small></p>
+  <p id="merkwarnung" hidden>Dieser Browser speichert den Code nicht, zum Beispiel weil ein privates Fenster offen ist. Beim nächsten Öffnen musst du Token und Code noch einmal eingeben.</p>
   <label for="wahl">Fotos auswählen</label>
   <input id="wahl" type="file" accept="image/*" multiple>
   <div id="neu"></div>
@@ -46,7 +50,7 @@ details{margin-top:32px}summary{font-weight:600;min-height:44px;cursor:pointer}p
     <label for="token">GitHub-Token</label><input id="token" type="password" autocomplete="off" required>
     <label for="code">Familiencode</label><input id="code" autocapitalize="none" autocorrect="off" autocomplete="off" required>
     <p><button type="button" id="wuerfeln">Neuen Code erzeugen</button></p>
-    <p>Nur beim allerersten Mal erzeugen und sicher notieren. Ohne den Code sind die Fotos hier nicht mehr lesbar.</p>
+    <p>Nur beim allerersten Mal nötig. Gibt es schon Fotos, gib hier den bisherigen Code ein, auch auf einem neuen Gerät.</p>
     <button class="haupt">Speichern und verbinden</button>
   </form>
 </details>
@@ -88,7 +92,7 @@ async function holen() {
     const b = vonB64(datei.content || (await api('/git/blobs/' + datei.sha)).content);
     salt = b.slice(0, 16); key = await Krypto.schluessel(cfg.code, salt);
     try { liste = await Krypto.listeAuf(key, b); }
-    catch { throw new Error('Der Familiencode passt nicht zu den vorhandenen Fotos.'); }
+    catch { throw new Error('Der Familiencode passt nicht zu den vorhandenen Fotos. Bitte den Code eingeben, mit dem das erste Foto gesendet wurde.'); }
   } else {
     salt = crypto.getRandomValues(new Uint8Array(16)); key = await Krypto.schluessel(cfg.code, salt);
   }
@@ -145,14 +149,29 @@ function listeZeigen() {
 function verbinden() {
   return arbeiten(async () => {
     info('Verbinde …'); stand = await holen();
-    try { localStorage.setItem('bilderrahmen-senden', JSON.stringify(cfg)); } catch {}
+    let gemerkt = false;
+    try {
+      const t = JSON.stringify(cfg);
+      localStorage.setItem('bilderrahmen-senden', t);
+      gemerkt = localStorage.getItem('bilderrahmen-senden') === t;
+      navigator.storage?.persist?.().catch(() => {});
+    } catch {}
+    $('merkwarnung').hidden = gemerkt;
+    $('zeigcode').textContent = cfg.code;
     $('app').hidden = false; $('setup').open = false; info(''); listeZeigen();
   });
 }
-$('wuerfeln').onclick = () => {
-  if (stand?.liste.length) return info('Es gibt schon Fotos mit dem bisherigen Code. Ein neuer Code würde nicht dazu passen.', true);
+$('wuerfeln').onclick = () => arbeiten(async () => {
+  for (const k of ['owner', 'repo', 'token']) cfg[k] = $(k).value.trim();
+  if (!cfg.owner || !cfg.repo || !cfg.token) throw new Error('Bitte zuerst GitHub-Name, Repository und Token eintragen.');
+  info('Prüfe, ob es schon Fotos gibt …');
+  await api('');
+  let vorhanden = true;
+  try { await api('/contents/daten/liste.bin'); } catch (e) { if (e.status !== 404) throw e; vorhanden = false; }
+  if (vorhanden) throw new Error('Es gibt schon Fotos mit einem Code. Bitte diesen bisherigen Code eingeben, ein neuer würde nicht passen.');
   $('code').value = Krypto.neuerCode();
-};
+  info('Neuer Code erzeugt. Bitte jetzt notieren und dann „Speichern und verbinden“.');
+});
 $('form').onsubmit = e => {
   e.preventDefault();
   if (Krypto.norm($('code').value).length < 12) return info('Der Familiencode braucht mindestens 12 Zeichen. Am besten „Neuen Code erzeugen“ verwenden.', true);
@@ -188,7 +207,10 @@ $('los').onclick = () => arbeiten(async () => {
   listeZeigen(); info('Gesendet ✓\nIn ein paar Minuten im Bilderrahmen.');
 });
 if (cfg.token && cfg.code) verbinden().then(() => { if (!stand) $('setup').open = true; });
-else $('setup').open = true;
+else {
+  $('setup').open = true;
+  info('Auf diesem Gerät ist noch nichts gespeichert. Gibt es schon Fotos, gib bitte euren bisherigen Familiencode ein.');
+}
 </script>
 </body>
 </html>
