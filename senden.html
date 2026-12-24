@@ -93,6 +93,16 @@ function codeMerken(c) {
     localStorage.setItem('bilderrahmen-codes', JSON.stringify([...new Set([Krypto.norm(c), ...alt])].slice(0, 6)));
   } catch {}
 }
+/* Die Contents-Schnittstelle von GitHub hält Binärdaten manchmal für UTF-16-Text und wandelt sie um.
+   Deshalb das Original über die Blob-Schnittstelle holen und per Git-Prüfsumme kontrollieren. */
+async function rohdaten(sha) {
+  const b = vonB64((await api('/git/blobs/' + sha)).content);
+  const kopf = new TextEncoder().encode(`blob ${b.length}\0`), alles = new Uint8Array(kopf.length + b.length);
+  alles.set(kopf); alles.set(b, kopf.length);
+  const ist = [...new Uint8Array(await crypto.subtle.digest('SHA-1', alles))].map(x => x.toString(16).padStart(2, 0)).join('');
+  if (ist !== sha) throw new Error(`GitHub hat die Fotoliste verändert geliefert (${b.length} Bytes). Es liegt nicht am Familiencode. Bitte später noch einmal versuchen.`);
+  return b;
+}
 /* Aktuellen Stand holen und entschlüsseln */
 async function holen() {
   const branch = (await api('')).default_branch;
@@ -102,7 +112,7 @@ async function holen() {
   try { datei = await api('/contents/daten/liste.bin?ref=' + commit); } catch (e) { if (e.status !== 404) throw e; }
   let salt, key, liste = [];
   if (datei) {
-    const b = vonB64(datei.content || (await api('/git/blobs/' + datei.sha)).content);
+    const b = await rohdaten(datei.sha);
     salt = b.slice(0, 16);
     // Erst den aktuellen Code, dann alle anderen, die dieser Browser schon kennt
     const kandidaten = bekannteCodes();
