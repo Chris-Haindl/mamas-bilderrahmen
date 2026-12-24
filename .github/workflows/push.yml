@@ -1,0 +1,56 @@
+# Schickt automatisch eine Mitteilung, sobald ein neues Foto wirklich online ist.
+# Braucht das Repository-Secret ONESIGNAL_API_KEY. Die App ID kommt aus index.html.
+name: Mitteilung bei neuem Foto
+
+on:
+  push:
+    paths: ['daten/**']
+
+permissions:
+  contents: read
+
+jobs:
+  mitteilung:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Dieser Text ist im öffentlichen Repository lesbar: keine Namen hineinschreiben.
+      TITEL: Mamas Bilderrahmen
+      TEXT: Ein neues Foto ist da ❤️
+      API_KEY: ${{ secrets.ONESIGNAL_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Warten bis das Foto online ist, dann Mitteilung senden
+        run: |
+          foto=$(git diff --name-only --diff-filter=A HEAD^ HEAD -- daten | grep -v 'liste.bin' | tail -n 1 || true)
+          if [ -z "$foto" ]; then echo "Kein neues Foto, keine Mitteilung."; exit 0; fi
+
+          if [ -z "$API_KEY" ]; then echo "::error::Das Secret ONESIGNAL_API_KEY fehlt."; exit 1; fi
+          app_id=$(sed -n "s/^const ONESIGNAL_APP_ID = '\([0-9a-fA-F-]\{36\}\)'.*/\1/p" index.html)
+          if [ -z "$app_id" ]; then echo "::error::In index.html fehlt die OneSignal App ID."; exit 1; fi
+
+          owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z')
+          repo=${GITHUB_REPOSITORY#*/}
+          url="https://$owner.github.io/"
+          if [ "$(echo "$repo" | tr 'A-Z' 'a-z')" != "$owner.github.io" ]; then url="$url$repo/"; fi
+
+          online=
+          for i in $(seq 1 60); do
+            if curl -sfL -o /dev/null "$url$foto?t=$i-$GITHUB_RUN_ID"; then online=ja; break; fi
+            sleep 10
+          done
+          if [ -z "$online" ]; then echo "::error::Das Foto ist nach 10 Minuten nicht online: $url"; exit 1; fi
+
+          # Das Segment mit allen Abonnenten heißt je nach OneSignal-Konto anders.
+          for segment in "Total Subscriptions" "Subscribed Users" "All Subscribers"; do
+            daten=$(jq -n --arg a "$app_id" --arg s "$segment" --arg h "$TITEL" --arg t "$TEXT" --arg u "$url" \
+              '{app_id:$a, target_channel:"push", included_segments:[$s], headings:{en:$h, de:$h}, contents:{en:$t, de:$t}, web_url:$u}')
+            antwort=$(curl -sS -X POST 'https://api.onesignal.com/notifications?c=push' \
+              -H "Authorization: Key $API_KEY" -H 'Content-Type: application/json' --data "$daten")
+            if [ -n "$(echo "$antwort" | jq -r '.id // empty' 2>/dev/null)" ]; then echo "Mitteilung gesendet."; exit 0; fi
+            echo "$segment: $antwort"
+          done
+          echo "::error::OneSignal hat nichts gesendet. Sind die Mitteilungen am iPad aktiviert?"
+          exit 1
